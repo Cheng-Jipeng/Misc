@@ -402,6 +402,12 @@ kbd { font: 500 10.5px/1 var(--font-mono); padding: 2px 4px; border: 1px solid v
 .iworld.on { opacity: 1; pointer-events: auto; }
 .iworld.morph { transition: transform .55s cubic-bezier(.2, .7, .2, 1), opacity .4s ease; }
 .iedge { stroke-width: 1.6; }
+.blk-edge { fill: none; stroke: var(--drop); stroke-width: 1.8; stroke-dasharray: 5 4; stroke-linecap: round; }
+.blk-head { fill: var(--drop); }
+.blk-edge.ok { stroke: var(--line-strong); stroke-dasharray: none; }
+.blk-head.ok { fill: var(--line-strong); }
+.inode.waiting.waiting { border-style: dashed; border-color: var(--drop); }
+.blk-tag { font: 500 10.5px/1.2 var(--font-body); color: var(--drop); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .inode {
   position: absolute; width: 220px; height: 66px; display: flex; align-items: center; gap: 10px;
   padding: 8px 12px 8px 8px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px;
@@ -713,6 +719,7 @@ function normSubtasks(raw) {
       note: typeof c.note === 'string' ? c.note : '',
       priority: normPrio(c.priority),
       prank: Number.isFinite(c.prank) ? c.prank : null,
+      blockers: Array.isArray(c.blockers) ? c.blockers.filter(b => typeof b === 'string') : [],   // tasks in this card that must finish first
       autoDone: c.autoDone === true && status === 'done',
     };
   });
@@ -724,6 +731,12 @@ function normSubtasks(raw) {
     const chain = new Set([c.id]);
     for (let q = c.parent; q; q = byId[q].parent) { if (chain.has(q)) { c.parent = null; break; } chain.add(q); }
   }
+  // "Blocked by" links stay inside the card, skip the task's own line of parents and children, and never loop.
+  const lineage = (a, b) => { for (let q = byId[a]; q; q = q.parent ? byId[q.parent] : null) if (q.id === b) return true; return false; };
+  for (const c of uniqList) c.blockers = uniq(c.blockers.filter(b => byId[b] && b !== c.id && !lineage(c.id, b) && !lineage(b, c.id)));
+  const state_ = {};
+  const visit = c => { state_[c.id] = 1; c.blockers = c.blockers.filter(b => { if (state_[b] === 1) return false; if (!state_[b]) visit(byId[b]); return true; }); state_[c.id] = 2; };
+  uniqList.forEach(c => { if (!state_[c.id]) visit(c); });
   return uniqList;
 }
 function normProject(id, r) {
@@ -911,6 +924,19 @@ function inSubtree(n, sid, rootId) {
   return false;
 }
 // Settle every level from a parent (an item id, or null for the card) up to the card.
+// Unfinished tasks a task is waiting on (a dropped blocker no longer holds anything up).
+const waitingOn = (n, x) => x.blockers.map(b => findSub(n, b)).filter(b => b && b.status !== 'done' && b.status !== 'dropped');
+function blockedByWouldLoop(n, sid, bid) {   // would "sid is blocked by bid" close a loop?
+  const seen = new Set(), stack = [bid];
+  while (stack.length) { const q = stack.pop(); if (q === sid) return true; if (seen.has(q)) continue; seen.add(q); const y = findSub(n, q); if (y) stack.push(...y.blockers); }
+  return false;
+}
+function setBlocker(sid, bid, on) {
+  const n = innerTech(), x = n && findSub(n, sid);
+  if (!x || state.readOnly) return;
+  if (on && (x.blockers.includes(bid) || blockedByWouldLoop(n, sid, bid) || inSubtree(n, sid, bid) || inSubtree(n, bid, sid))) return;
+  mutate(p => { const y = findSub(p.nodes[n.id], sid); y.blockers = on ? [...y.blockers, bid] : y.blockers.filter(b => b !== bid); p.nodes[n.id].updated = nowISO(); }, { insp: true });
+}
 function settleUp(n, pid) {
   const res = { completed: [], reopened: [], tech: null };
   let at = pid;
@@ -1259,6 +1285,7 @@ function iDelete(sid) {
     const x = findSub(t, sid);
     t.subtasks.forEach(y => { if (y.parent === sid) y.parent = x.parent; });   // its subtasks move up a level
     t.subtasks = t.subtasks.filter(y => y.id !== sid);
+    t.subtasks.forEach(y => { y.blockers = y.blockers.filter(b => b !== sid); });
     return settleUp(t, x.parent);
   });
   toast(`Deleted “${trunc(it.text || 'task', 40)}”`, { action: 'Undo', onAction: undo });
@@ -1630,7 +1657,7 @@ function renderTodo(p) {
   const ring = '<svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="15" class="i-ring" fill="none"/><path d="M13 20.5l4.5 4.5 9.5-10" class="i-hint" fill="none"/></svg>';
   const row = it => {
     const sub = it.sub
-      ? `in “${esc(trunc(it.tech.title, 40))}”`
+      ? `in “${esc(trunc(it.tech.title, 40))}”` + (() => { const w = waitingOn(it.tech, it.sub); return w.length ? ` · <span class="lk">waits on “${esc(trunc(w[0].text, 30))}”${w.length > 1 ? ` +${w.length - 1}` : ''}</span>` : ''; })()
       : it.route ? `Route · ${dsLabel(it.ds, it.node).toLowerCase()}` : it.ds === 'locked' ? '<span class="lk">locked: waiting on its prerequisites</span>' : it.ds === 'blocked' ? '<span class="lk">cut off</span>' : dsLabel(it.ds, it.node);
     const check = it.route
       ? `<span class="td-mark" title="Routes are adopted from their panel"><i class="dot route s-${it.ds}"></i></span>`
@@ -1929,7 +1956,9 @@ function renderInnerInspector() {
   const ro = state.readOnly ? ' disabled' : '', kids = kidsOf(n, x.id), pr = subProgress(n, x.id);
   let level = 1;
   for (let q = x.parent; q; q = (findSub(n, q) || {}).parent) level++;
-  const why = x.status === 'done' ? (x.autoDone ? 'Done automatically, because all its subtasks are done.' : 'Done.')
+  const waits = waitingOn(n, x), blocks = n.subtasks.filter(y => y.blockers.includes(x.id));
+  const why = x.status !== 'done' && x.status !== 'dropped' && waits.length ? `Waiting on ${joinAnd(waits.map(w => `“${esc(trunc(w.text, 34))}”`))}. It can start once ${waits.length > 1 ? 'they are' : 'that is'} done.`
+    : x.status === 'done' ? (x.autoDone ? 'Done automatically, because all its subtasks are done.' : 'Done.')
     : x.status === 'dropped' ? 'Dropped. It no longer counts toward the task above it.'
     : kids.length ? `${pr.done} of ${pr.total} subtasks done. It completes itself when the last one is.`
     : x.status === 'active' ? 'In progress. Click its circle on the card when it is done.' : 'Not started. Click its circle on the card to tick it off.';
@@ -1944,6 +1973,14 @@ function renderInnerInspector() {
     + `<section class="field"><h4 class="lbl">Subtasks${pr.total ? ` <span class="num">${pr.done}/${pr.total}</span>` : ''}</h4>${chips ? `<div class="chips">${chips}</div>` : '<p class="none">None yet. Break this task down further if it helps.</p>'}`
     + (state.readOnly ? '' : '<input class="inp ck-new" id="if-new" maxlength="200" placeholder="Add a subtask and press Enter" aria-label="New subtask">') + '</section>'
     + prioControl(x.priority, ro, 'data-iprio')
+    + (() => {
+      const chip = (y, rm) => `<span class="chip"><i class="dot s-${y.status === 'todo' ? 'locked' : y.status}"></i><button class="chip-t" data-ia="goto" data-sid="${esc(y.id)}" title="${esc(y.text)}">${esc(trunc(y.text || 'Untitled task', 38))}</button>${rm && !state.readOnly ? `<button class="chip-x" data-ia="rmblk" data-sid="${esc(y.id)}" aria-label="No longer blocked by ${esc(y.text)}">&times;</button>` : ''}</span>`;
+      const mine = x.blockers.map(b => findSub(n, b)).filter(Boolean);
+      const opts = state.readOnly ? [] : n.subtasks.filter(y => y.id !== x.id && !x.blockers.includes(y.id) && !inSubtree(n, x.id, y.id) && !inSubtree(n, y.id, x.id) && !blockedByWouldLoop(n, x.id, y.id)).sort((a, b) => a.seq - b.seq);
+      return `<section class="field"><h4 class="lbl">Blocked by</h4>${mine.length ? `<div class="chips">${mine.map(y => chip(y, true)).join('')}</div>` : '<p class="none">Nothing. It can go ahead whenever you like.</p>'}`
+        + (opts.length ? `<select class="addsel" data-iblk="1" aria-label="Add a task this one waits on"><option value="">+ Waits on…</option>${opts.map(y => `<option value="${esc(y.id)}">${esc(trunc(y.text || 'Untitled task', 50))}</option>`).join('')}</select>` : '')
+        + (blocks.length ? `<p class="hint">Holds up: ${blocks.map(y => `“${esc(trunc(y.text, 30))}”`).join(', ')}</p>` : '') + '</section>';
+    })()
     + `<div class="field"><label class="lbl" for="if-note">Notes</label><textarea id="if-note" data-if="note" rows="3" placeholder="Anything worth remembering about this task"${ro}>${esc(x.note)}</textarea></div>`
     + `<div class="field"><label class="lbl" for="if-parent">Part of</label><select id="if-parent" data-iparent="1"${ro}><option value=""${x.parent ? '' : ' selected'}>The card itself: “${esc(trunc(n.title, 40))}”</option>${parents.map(y => `<option value="${esc(y.id)}"${x.parent === y.id ? ' selected' : ''}>${esc(trunc(y.text || 'Untitled task', 50))}</option>`).join('')}</select></div>`
     + '<div class="add-row edit-only"><span class="lbl">Add</span><button class="btn" data-ia="child" title="A part of this task (N)">+ Subtask</button><button class="btn" data-ia="sibling" title="Another task at this level (P)">+ Sibling</button></div>'
@@ -1951,7 +1988,7 @@ function renderInnerInspector() {
 }
 
 // ---------- the inner layer: layout, drawing, and moving between layers
-const IW = 220, IH = 66, IGAP = 60, IROWH = 84, IPAD = 64, RW = 264, RH = 100;
+const IW = 220, IH = 66, IGAP = 60, IROWH = 100, IPAD = 64, RW = 264, RH = 100;
 let IL = null, outerView = null, recede = null, innerBase = null;
 function innerLayout(n) {
   const kids = {};
@@ -2009,6 +2046,21 @@ function renderInner() {
   }
   el.iedges.setAttribute('width', IL.width);
   el.iedges.setAttribute('height', IL.height);
+  // "Blocked by" arrows run from the blocker to the task it holds up: straight down between neighbours
+  // stacked in one column, otherwise as an arc out to the right. Red while it still blocks, grey once done.
+  for (const x of n.subtasks) for (const bid of x.blockers) {
+    const a = IL.pos[bid], b = IL.pos[x.id], bl = findSub(n, bid);
+    if (!a || !b || !bl) continue;
+    const ok = bl.status === 'done' || bl.status === 'dropped' ? ' ok' : '';
+    const sameCol = Math.abs(a.x - b.x) < 1, gap = sameCol ? Math.abs(b.y - a.y) - a.h : Infinity;
+    if (sameCol && gap > 0 && gap < IROWH) {
+      const cx = a.x + a.w * 0.7, down = b.y > a.y, y1 = down ? a.y + a.h : a.y, y2 = down ? b.y : b.y + b.h, s = down ? 1 : -1;
+      paths += `<path class="blk-edge${ok}" d="M${cx} ${y1 + s * 2}V${y2 - s * 7}"/><path class="blk-head${ok}" d="M${cx - 5} ${y2 - s * 8}L${cx + 5} ${y2 - s * 8}L${cx} ${y2 - s * 1}Z"/>`;
+    } else {
+      const x1 = a.x + a.w, y1 = a.y + a.h * 0.72, x2 = b.x + b.w, y2 = b.y + b.h * 0.28, bow = 34 + Math.min(40, Math.abs(y2 - y1) / 6);
+      paths += `<path class="blk-edge${ok}" d="M${x1} ${y1}C${x1 + bow} ${y1} ${x2 + bow} ${y2} ${x2 + 8} ${y2}"/><path class="blk-head${ok}" d="M${x2 + 9} ${y2 - 5}L${x2 + 9} ${y2 + 5}L${x2 + 1} ${y2}Z"/>`;
+    }
+  }
   el.iedges.innerHTML = paths;
   const ds = D[n.id] || 'locked', top = subProgress(n, null), r = IL.pos.__root, route_ = isRoute(n);
   let html = `<div class="inode iroot${route_ ? ' route' : ''} s-${ds}${state.isel === '__root' ? ' sel' : ''}${ifxNow.__root ? ' ' + ifxNow.__root : ''}" data-iid="__root" style="left:${r.x}px;top:${r.y}px" tabindex="0" role="button" title="Double-click to go back to the tech tree" aria-label="${esc(n.title)}: ${dsLabel(ds, n)}">`
@@ -2017,10 +2069,10 @@ function renderInner() {
   for (const x of n.subtasks) {
     const q = IL.pos[x.id];
     if (!q) continue;
-    const pr = subProgress(n, x.id);
-    html += `<div class="inode s-${x.status}${state.isel === x.id ? ' sel' : ''}${ifxNow[x.id] ? ' ' + ifxNow[x.id] : ''}" data-iid="${esc(x.id)}" style="left:${q.x}px;top:${q.y}px" tabindex="0" role="button" title="${esc(x.text)}" aria-label="${esc(x.text)}: ${ISTATUS_LABEL[x.status]}">`
+    const pr = subProgress(n, x.id), waits = x.status !== 'done' && x.status !== 'dropped' ? waitingOn(n, x) : [];
+    html += `<div class="inode s-${x.status}${waits.length ? ' waiting' : ''}${state.isel === x.id ? ' sel' : ''}${ifxNow[x.id] ? ' ' + ifxNow[x.id] : ''}" data-iid="${esc(x.id)}" style="left:${q.x}px;top:${q.y}px" tabindex="0" role="button" title="${esc(x.text)}" aria-label="${esc(x.text)}: ${ISTATUS_LABEL[x.status]}">`
       + `<button class="imedal" data-imedal="${esc(x.id)}" title="${x.status === 'done' ? 'Mark as not done' : 'Mark as done'}" aria-label="${x.status === 'done' ? 'Mark as not done' : 'Mark as done'}"${state.readOnly ? ' disabled' : ''}>${imedal(x, pr)}</button>`
-      + `<div class="nbody"><div class="ntitle">${esc(x.text || 'Untitled task')}</div><div class="nmeta">${x.status !== 'done' && x.status !== 'dropped' ? prioBadge(x.priority) : ''}${pr.total ? `<span>${pr.done}/${pr.total} subtasks</span>` : ''}${x.note ? '<span title="Has notes">notes</span>' : ''}</div></div></div>`;
+      + `<div class="nbody"><div class="ntitle">${esc(x.text || 'Untitled task')}</div><div class="nmeta">${x.status !== 'done' && x.status !== 'dropped' ? prioBadge(x.priority) : ''}${waits.length ? `<span class="blk-tag" title="Waiting on ${esc(waits.map(w => w.text).join(', '))}">waits on ${waits.length > 1 ? waits.length : '“' + esc(trunc(waits[0].text, 16)) + '”'}</span>` : ''}${pr.total ? `<span>${pr.done}/${pr.total} subtasks</span>` : ''}${x.note ? '<span title="Has notes">notes</span>' : ''}</div></div></div>`;
   }
   el.inodes.innerHTML = html;
   el.crumbTitle.textContent = n.title || 'Untitled idea';
@@ -2606,6 +2658,7 @@ el.insp.addEventListener('change', e => {
   const t = e.target, id = state.sel;
   if (el.insp.dataset.mode === 'inner') {
     if (t.dataset.iparent && state.isel) iReparent(state.isel, t.value || null);
+    if (t.dataset.iblk && state.isel && t.value) setBlocker(state.isel, t.value, true);
     return;
   }
   if (!id) return;
@@ -2673,6 +2726,7 @@ function innerInspClick(b) {
   switch (b.dataset.ia) {
     case 'close': selectInner(null); break;
     case 'goto': selectInner(b.dataset.sid, { center: true }); break;
+    case 'rmblk': setBlocker(sid, b.dataset.sid, false); break;
     case 'child': iAdd(sid); break;
     case 'sibling': if (x) iAdd(x.parent); break;
     case 'promote': iPromote(sid); break;
@@ -2757,7 +2811,7 @@ function outline(p) {
     lines.push(`${pad}- [${n.status === 'done' ? 'x' : ' '}] ${isRoute(n) ? 'Route: ' : ''}${n.title}${tags.length ? ` (${tags.join(', ')})` : ''}`);
     if (n.notes.trim()) lines.push(`${pad}  ${isRoute(n) ? 'Hypothesis' : 'Plan'}: ${n.notes.trim().replace(/\s*\n\s*/g, ' ')}`);
     if (n.findings.trim()) lines.push(`${pad}  ${isRoute(n) ? 'Evidence' : 'Findings'}: ${n.findings.trim().replace(/\s*\n\s*/g, ' ')}`);
-    const walkSub = (pid, d) => kidsOf(n, pid).forEach(x => { lines.push(`${pad}${'  '.repeat(d)}- [${x.status === 'done' ? 'x' : ' '}] ${x.text}${x.status === 'active' ? ' (in progress)' : x.status === 'dropped' ? ' (dropped)' : ''}`); walkSub(x.id, d + 1); });
+    const walkSub = (pid, d) => kidsOf(n, pid).forEach(x => { lines.push(`${pad}${'  '.repeat(d)}- [${x.status === 'done' ? 'x' : ' '}] ${x.text}${x.status === 'active' ? ' (in progress)' : x.status === 'dropped' ? ' (dropped)' : ''}${x.blockers.length ? ` (waits on: ${x.blockers.map(b => (findSub(n, b) || {}).text).join('; ')})` : ''}`); walkSub(x.id, d + 1); });
     walkSub(null, 1);
     (lay.kids[id] || []).forEach(c => walk(c, depth + 1));
   };
