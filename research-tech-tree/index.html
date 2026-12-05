@@ -256,6 +256,19 @@ button { cursor: pointer; }
 .frontier { flex: 0 1 auto; }
 .todo { flex: 0 1 auto; }
 .fr-count.td-count { background: var(--drop-soft); color: var(--drop); }
+.queue { flex: 0 1 auto; }
+.fr-count.q-count { background: var(--active-soft); color: var(--active); }
+.q-n { min-width: 14px; margin-top: 1px; font: 600 11px/1.3 var(--font-mono); color: var(--muted); text-align: right; }
+.q-dot { display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; vertical-align: 1px; }
+.q-dot.c0 { background: var(--accent); } .q-dot.c1 { background: var(--active); } .q-dot.c2 { background: var(--avail); }
+.q-dot.c3 { background: var(--route); } .q-dot.c4 { background: var(--drop); }
+.q-tree { color: var(--ink); font-weight: 500; }
+.q-run { color: var(--active); }
+.td-q, .q-rm { flex: none; width: 22px; display: grid; place-items: center; padding: 0; border: 0; background: none; color: var(--muted); font-size: 14px; line-height: 1; opacity: 0; }
+.td-row:hover .td-q, .td-row:hover .q-rm, .td-q:focus-visible, .q-rm:focus-visible, .td-q.on { opacity: 1; }
+.td-q.on { color: var(--active); }
+.td-q:hover, .q-rm:hover { color: var(--ink); }
+@media (hover: none) { .td-q, .q-rm { opacity: 1; } }
 .td-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; }
 .td-row { display: flex; align-items: stretch; gap: 2px; user-select: none; -webkit-user-select: none; border-radius: 7px; background: var(--surface-2); border: 1px solid transparent; transition: opacity .3s ease; }
 .td-row:hover { border-color: var(--line-strong); }
@@ -560,6 +573,7 @@ kbd { font: 500 10.5px/1 var(--font-mono); padding: 2px 4px; border: 1px solid v
     <div class="side" id="side" hidden>
       <aside class="frontier panel" id="frontier" aria-label="Frontier" hidden></aside>
       <aside class="todo panel" id="todo" aria-label="Priorities"></aside>
+      <aside class="queue panel" id="queue" aria-label="Up Next, across all trees"></aside>
     </div>
     <aside class="inspector" id="insp" aria-label="Idea details" hidden></aside>
     <div class="empty" id="empty" hidden></div>
@@ -630,7 +644,7 @@ const reduceMotion = !!(window.matchMedia && matchMedia('(prefers-reduced-motion
 const $ = id => document.getElementById(id);
 const el = {
   app: $('app'), stage: $('stage'), viewport: $('viewport'), world: $('world'), bands: $('bands'), edges: $('edges'), nodes: $('nodes'),
-  tierbar: $('tierbar'), side: $('side'), todo: $('todo'), frontier: $('frontier'), insp: $('insp'), empty: $('empty'), projSel: $('projSel'), projMenuBtn: $('projMenuBtn'),
+  tierbar: $('tierbar'), side: $('side'), todo: $('todo'), queue: $('queue'), frontier: $('frontier'), insp: $('insp'), empty: $('empty'), projSel: $('projSel'), projMenuBtn: $('projMenuBtn'),
   projPop: $('projPop'), addBtn: $('addBtn'), undoBtn: $('undoBtn'), zIn: $('zIn'), zOut: $('zOut'), zFit: $('zFit'), dataBtn: $('dataBtn'),
   save: $('saveState'), toast: $('toast'), modal: $('dataModal'),
   iworld: $('iworld'), iedges: $('iedges'), inodes: $('inodes'), vignette: $('vignette'),
@@ -674,6 +688,7 @@ function savePrefs() {
   prefT = setTimeout(() => { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch (e) { /* storage off */ } }, 300);
 }
 const frontierOpen = () => (typeof prefs.frontierOpen === 'boolean' ? prefs.frontierOpen : false);
+const queueOpen = () => (typeof prefs.queueOpen === 'boolean' ? prefs.queueOpen : window.innerWidth > 720);
 const todoOpen = () => (typeof prefs.todoOpen === 'boolean' ? prefs.todoOpen : window.innerWidth > 720);
 function rememberView() { if (state.pid && !state.inner) { prefs.views[state.pid] = { x: Math.round(view.x), y: Math.round(view.y), k: +view.k.toFixed(3) }; savePrefs(); } }
 
@@ -1040,7 +1055,7 @@ function writeLocal() {
   try {
     const out = {};
     for (const id in state.projects) out[id] = toBody(state.projects[id]);
-    localStorage.setItem(DATA_KEY, JSON.stringify({ format: 'research-tech-tree', version: 1, projects: out }));
+    localStorage.setItem(DATA_KEY, JSON.stringify({ format: 'research-tech-tree', version: 1, projects: out, queue: state.queue }));
     return true;
   } catch (e) { return false; }
 }
@@ -1459,6 +1474,7 @@ function render() {
   if (state.inner) el.frontier.hidden = true;
   el.side.hidden = false;
   renderTodo(p);
+  renderQueue();
   el.tierbar.hidden = !!state.inner;
 }
 let projKey = '';
@@ -1662,7 +1678,7 @@ function renderTodo(p) {
     const check = it.route
       ? `<span class="td-mark" title="Routes are adopted from their panel"><i class="dot route s-${it.ds}"></i></span>`
       : `<button class="td-check" data-tdtick="${esc(it.key)}" title="Mark done" aria-label="Mark “${esc(it.title)}” done"${state.readOnly ? ' disabled' : ''}>${ring}</button>`;
-    return `<li class="td-row" data-tdrow="${esc(it.key)}">${check}<button class="td-main" data-tdgo="${esc(it.key)}" title="${esc(it.title)}">${prioBadge(it.prio)}<span class="td-t">${esc(it.title || 'Untitled')}</span><span class="td-sub">${sub}</span></button>${state.readOnly ? '' : `<button class="td-grip" data-tdgrip="${esc(it.key)}" title="Drag to reorder" aria-label="Reorder “${esc(it.title)}”: drag, or use the arrow keys"><svg viewBox="0 0 10 16" aria-hidden="true"><circle cx="2.5" cy="3" r="1.4"/><circle cx="7.5" cy="3" r="1.4"/><circle cx="2.5" cy="8" r="1.4"/><circle cx="7.5" cy="8" r="1.4"/><circle cx="2.5" cy="13" r="1.4"/><circle cx="7.5" cy="13" r="1.4"/></svg></button>`}</li>`;
+    return `<li class="td-row" data-tdrow="${esc(it.key)}">${check}<button class="td-main" data-tdgo="${esc(it.key)}" title="${esc(it.title)}">${prioBadge(it.prio)}<span class="td-t">${esc(it.title || 'Untitled')}</span><span class="td-sub">${sub}</span></button>${state.readOnly ? '' : `<button class="td-q${inQueue(state.pid, it.key) ? ' on' : ''}" data-tdq="${esc(it.key)}" title="${inQueue(state.pid, it.key) ? 'In Up Next (click to remove)' : 'Add to Up Next'}" aria-label="${inQueue(state.pid, it.key) ? 'Remove from' : 'Add to'} Up Next">${inQueue(state.pid, it.key) ? '&#10003;' : '+'}</button>`}${state.readOnly ? '' : `<button class="td-grip" data-tdgrip="${esc(it.key)}" title="Drag to reorder" aria-label="Reorder “${esc(it.title)}”: drag, or use the arrow keys"><svg viewBox="0 0 10 16" aria-hidden="true"><circle cx="2.5" cy="3" r="1.4"/><circle cx="7.5" cy="3" r="1.4"/><circle cx="2.5" cy="8" r="1.4"/><circle cx="7.5" cy="8" r="1.4"/><circle cx="2.5" cy="13" r="1.4"/><circle cx="7.5" cy="13" r="1.4"/></svg></button>`}</li>`;
   };
   el.todo.innerHTML = `<button class="fr-head" id="tdToggle" aria-expanded="${open}"><span class="fr-name">Priorities</span><span class="fr-count td-count num" title="Open items with a priority">${items.length}</span><svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none"/></svg></button>`
     + `<div class="fr-body"${open ? '' : ' hidden'}>`
@@ -1718,16 +1734,18 @@ function reorderTodo(key, to) {
   if (prio !== it.prio) toast(`“${trunc(it.title, 36)}” is now P${prio}.`, { action: 'Undo', onAction: undo });
 }
 let tdDrag = null, tdSuppressClick = false;
-el.todo.addEventListener('pointerdown', e => {
+const sortStart = (panel, onDrop) => e => {
   if (state.readOnly || (e.pointerType === 'mouse' && e.button !== 0)) return;
   const row = e.target.closest('.td-row'), grip = e.target.closest('[data-tdgrip]');
-  if (!row || e.target.closest('[data-tdtick]')) return;
+  if (!row || e.target.closest('[data-tdtick], [data-qtick], [data-qrm], [data-tdq]')) return;
   if (e.pointerType !== 'mouse' && !grip) return;   // on touch, rows scroll; the grip drags
   const list = row.parentElement, rows = [...list.children];
-  tdDrag = { row, list, rows, key: row.dataset.tdrow, from: rows.indexOf(row), to: rows.indexOf(row), y0: e.clientY, id: e.pointerId, on: false,
+  tdDrag = { panel, onDrop, row, list, rows, key: row.dataset.tdrow, from: rows.indexOf(row), to: rows.indexOf(row), y0: e.clientY, id: e.pointerId, on: false,
     mids: rows.map(r => { const b = r.getBoundingClientRect(); return b.top + b.height / 2; }), h: row.getBoundingClientRect().height + 4 };
   if (grip) { e.preventDefault(); try { grip.setPointerCapture(e.pointerId); } catch (err) { /* ignore */ } }
-});
+};
+el.todo.addEventListener('pointerdown', sortStart(el.todo, (k, to) => reorderTodo(k, to)));
+el.queue.addEventListener('pointerdown', sortStart(el.queue, (k, to) => reorderQueue(k, to)));
 window.addEventListener('pointermove', e => {
   const d = tdDrag;
   if (!d || e.pointerId !== d.id) return;
@@ -1745,7 +1763,7 @@ window.addEventListener('pointermove', e => {
     const shift = d.from < to && i > d.from && i <= to ? -d.h : to < d.from && i >= to && i < d.from ? d.h : 0;
     r.style.transform = shift ? `translateY(${shift}px)` : '';
   });
-  const body = el.todo.querySelector('.fr-body'), b = body && body.getBoundingClientRect();   // scroll at the edges
+  const body = d.panel.querySelector('.fr-body'), b = body && body.getBoundingClientRect();   // scroll at the edges
   if (b && e.clientY < b.top + 24) body.scrollTop -= 8; else if (b && e.clientY > b.bottom - 24) body.scrollTop += 8;
 }, { passive: false });
 function endTodoDrag(e) {
@@ -1757,7 +1775,7 @@ function endTodoDrag(e) {
   setTimeout(() => { tdSuppressClick = false; }, 0);
   d.list.classList.remove('sorting');
   d.rows.forEach(r => { r.style.transform = ''; r.classList.remove('td-drag'); });
-  if (e.type === 'pointerup') reorderTodo(d.key, d.to); else renderTodo(cur());
+  if (e.type === 'pointerup') d.onDrop(d.key, d.to); else render();
 }
 window.addEventListener('pointerup', endTodoDrag);
 window.addEventListener('pointercancel', endTodoDrag);
@@ -1768,6 +1786,136 @@ el.todo.addEventListener('keydown', e => {   // the grip also reorders from the 
   const key = g.dataset.tdgrip, i = todoItems(cur()).findIndex(it => it.key === key);
   reorderTodo(key, i + (e.key === 'ArrowUp' ? -1 : 1));
   const again = el.todo.querySelector(`[data-tdgrip="${CSS.escape(key)}"]`);
+  if (again) again.focus();
+});
+// ---------- Up Next: one run order across every tree
+// Each entry points at a card or a task inside a card in any tree, as { id, pid, ref }, where ref is
+// "n:<card>" or "s:<card>:<task>". Finished or dropped work is hidden (and comes back if reopened);
+// entries whose work was deleted are cleaned out on the next change.
+state.queue = [];
+const normQueue = raw => (Array.isArray(raw) ? raw : []).filter(q => q && typeof q === 'object' && typeof q.pid === 'string' && typeof q.ref === 'string' && /^(n:[\w-]+|s:[\w-]+:[\w-]+)$/.test(q.ref))
+  .map(q => ({ id: typeof q.id === 'string' && /^[\w-]{1,40}$/.test(q.id) ? q.id : uid('q'), pid: q.pid, ref: q.ref }));
+function resolveQ(q) {
+  const p = state.projects[q.pid], { id, sid } = parseTodoKey(q.ref), n = p && p.nodes[id];
+  if (!n) return null;
+  if (!sid) return { p, n, title: n.title, status: n.status };
+  const x = findSub(n, sid);
+  return x ? { p, n, x, title: x.text, status: x.status } : null;
+}
+const queueLive = () => state.queue.map(q => ({ q, r: resolveQ(q) })).filter(o => o.r && o.r.status !== 'done' && o.r.status !== 'dropped');
+const inQueue = (pid, ref) => state.queue.some(q => q.pid === pid && q.ref === ref);
+let queueBusy = false, queueAgain = false, queueLast = '';
+function saveQueue(items, undoMsg) {
+  if (state.readOnly) return;
+  const prev = state.queue;
+  state.queue = items.filter(q => resolveQ(q));
+  render();
+  if (state.inner || state.sel) renderInspector();
+  persistQueue();
+  if (undoMsg) toast(undoMsg, { action: 'Undo', onAction: () => saveQueue(prev) });
+}
+async function persistQueue() {
+  if (state.mode === 'local') { state.storageOK = writeLocal(); updateSave(); return; }
+  if (state.mode !== 'db' || state.readOnly) return;
+  if (queueBusy) { queueAgain = true; return; }
+  queueBusy = true;
+  try { queueLast = stable(state.queue); await withRetry(() => DB.doc('meta/queue').set({ items: state.queue, updated: nowISO() })); }
+  catch (e) { onSaveError(e); }
+  finally { queueBusy = false; if (queueAgain) { queueAgain = false; persistQueue(); } }
+}
+function toggleQueue(pid, ref) {
+  const p = state.projects[pid];
+  if (!p || state.readOnly) return;
+  if (inQueue(pid, ref)) { saveQueue(state.queue.filter(q => !(q.pid === pid && q.ref === ref)), 'Removed from Up Next.'); return; }
+  saveQueue([...state.queue, { id: uid('q'), pid, ref }], `Added to Up Next as #${queueLive().length + 1}.`);
+}
+function reorderQueue(qid, to) {
+  const live = queueLive().map(o => o.q), from = live.findIndex(q => q.id === qid);
+  if (from < 0 || from === to) return;
+  const [q] = live.splice(from, 1);
+  live.splice(clamp(to, 0, live.length), 0, q);
+  const hidden = state.queue.filter(x => !live.includes(x) && x !== q);   // finished entries keep their place at the end
+  saveQueue([...live, ...hidden]);
+}
+function queueGo(qid) {
+  const q = state.queue.find(x => x.id === qid), r = q && resolveQ(q);
+  if (!r) return;
+  const { id, sid } = parseTodoKey(q.ref);
+  if (window.innerWidth <= 720) { prefs.queueOpen = false; savePrefs(); }
+  if (q.pid !== state.pid) { if (state.inner) closeInner(true); openProject(q.pid); }
+  if (!sid) { select(id, { center: true, force: true }); return; }
+  if (state.inner && state.inner.id === id) { selectInner(sid, { center: true }); return; }
+  if (state.inner) closeInner(true);
+  openInner(id, { selectSub: sid });
+}
+// Ticking an entry marks the work done in its own tree, even when another tree is open.
+function queueTick(qid) {
+  const q = state.queue.find(x => x.id === qid), r = q && resolveQ(q);
+  if (!r || state.readOnly) return;
+  const row = el.queue.querySelector(`[data-tdrow="${CSS.escape(qid)}"]`);
+  const go = () => {
+    if (q.pid === state.pid) { todoTick(q.ref); return; }
+    const p = state.projects[q.pid], { id, sid } = parseTodoKey(q.ref);
+    const st = (undoStacks[p.id] = undoStacks[p.id] || []);
+    st.push(JSON.stringify(toBody(p)));
+    if (!sid) { p.nodes[id].status = 'done'; p.nodes[id].autoDone = false; }
+    else { const t = p.nodes[id], x = findSub(t, sid); x.status = 'done'; x.autoDone = false; settleUp(t, x.parent); t.updated = nowISO(); }
+    p.updated = nowISO();
+    scheduleSave(p.id);
+    play(sid ? 'tick' : 'done');
+    render();
+    toast(`Marked “${trunc(r.title, 32)}” done in “${trunc(p.name, 24)}”.`, { action: 'Undo', onAction: () => {
+      const prev = st.pop();
+      if (!prev) return;
+      state.projects[p.id] = normProject(p.id, JSON.parse(prev));
+      scheduleSave(p.id);
+      render();
+    } });
+  };
+  if (row && !reduceMotion) { row.classList.add('td-done'); setTimeout(go, 280); } else go();
+}
+function renderQueue() {
+  const open = queueOpen(), live = queueLive(), list = projectList(), derived = {};
+  const body = el.queue.querySelector('.fr-body'), scroll = body ? body.scrollTop : 0;
+  const ring = '<svg viewBox="0 0 40 40" aria-hidden="true"><circle cx="20" cy="20" r="15" class="i-ring" fill="none"/><path d="M13 20.5l4.5 4.5 9.5-10" class="i-hint" fill="none"/></svg>';
+  const row = ({ q, r }, i) => {
+    const ci = Math.max(0, list.findIndex(p => p.id === q.pid)) % 5;
+    const der = derived[q.pid] = derived[q.pid] || computeDerived(r.p);
+    const status = r.x
+      ? (r.x.status === 'active' ? '<span class="q-run">in progress</span>' : 'not started') + ` in “${esc(trunc(r.n.title, 30))}”`
+        + (() => { const w = waitingOn(r.n, r.x); return w.length ? ` · <span class="lk">waits on “${esc(trunc(w[0].text, 26))}”</span>` : ''; })()
+      : (r.n.status === 'active' ? `<span class="q-run">${dsLabel('active', r.n).toLowerCase()}</span>` : `<span${der[r.n.id] === 'locked' ? ' class="lk"' : ''}>${dsLabel(der[r.n.id], r.n).toLowerCase()}</span>`);
+    const route = !r.x && isRoute(r.n);
+    const check = route
+      ? '<span class="td-mark" title="Routes are adopted from their panel"><i class="dot route s-active"></i></span>'
+      : `<button class="td-check" data-qtick="${esc(q.id)}" title="Mark done in its tree" aria-label="Mark “${esc(r.title)}” done"${state.readOnly ? ' disabled' : ''}>${ring}</button>`;
+    return `<li class="td-row q-row" data-tdrow="${esc(q.id)}">${check}<button class="td-main" data-qgo="${esc(q.id)}" title="${esc(r.title)}"><span class="q-n">${i + 1}</span><span class="td-t">${esc(r.title || 'Untitled')}</span>`
+      + `<span class="td-sub"><span class="q-tree"><i class="q-dot c${ci}"></i>${esc(trunc(r.p.name, 26))}</span> · ${status}</span></button>`
+      + (state.readOnly ? '' : `<button class="q-rm" data-qrm="${esc(q.id)}" title="Remove from Up Next" aria-label="Remove “${esc(r.title)}” from Up Next">&times;</button><button class="td-grip" data-tdgrip="${esc(q.id)}" title="Drag to reorder" aria-label="Reorder “${esc(r.title)}”: drag, or use the arrow keys"><svg viewBox="0 0 10 16" aria-hidden="true"><circle cx="2.5" cy="3" r="1.4"/><circle cx="7.5" cy="3" r="1.4"/><circle cx="2.5" cy="8" r="1.4"/><circle cx="7.5" cy="8" r="1.4"/><circle cx="2.5" cy="13" r="1.4"/><circle cx="7.5" cy="13" r="1.4"/></svg></button>`)
+      + '</li>';
+  };
+  el.queue.innerHTML = `<button class="fr-head" id="qToggle" aria-expanded="${open}"><span class="fr-name">Up Next</span><span class="fr-count q-count num" title="Queued work across all trees">${live.length}</span><svg class="chev" viewBox="0 0 12 12" aria-hidden="true"><path d="M3 4.5l3 3 3-3" fill="none"/></svg></button>`
+    + `<div class="fr-body"${open ? '' : ' hidden'}>`
+    + (live.length ? `<ol class="td-list">${live.map(row).join('')}</ol>` : '<p class="fr-none">Line up work across all your trees here, in the order you will do it. Select a card or task and press Q, use + Up Next in its panel, or the + on a Priorities row.</p>')
+    + '<p class="keys edit-only">Drag to set the order. Ticking an item marks it done in its own tree; finished work drops off.</p>'
+    + '</div>';
+  const nb = el.queue.querySelector('.fr-body');
+  if (nb) nb.scrollTop = scroll;
+}
+el.queue.addEventListener('click', e => {
+  if (tdSuppressClick || e.target.closest('[data-tdgrip]')) return;
+  if (e.target.closest('#qToggle')) { prefs.queueOpen = !queueOpen(); savePrefs(); renderQueue(); return; }
+  const t = e.target.closest('[data-qtick]'); if (t) { queueTick(t.dataset.qtick); return; }
+  const rm = e.target.closest('[data-qrm]'); if (rm) { const q = state.queue.find(x => x.id === rm.dataset.qrm); if (q) toggleQueue(q.pid, q.ref); return; }
+  const go = e.target.closest('[data-qgo]'); if (go) queueGo(go.dataset.qgo);
+});
+el.queue.addEventListener('keydown', e => {
+  const g = e.target.closest('[data-tdgrip]');
+  if (!g || (e.key !== 'ArrowUp' && e.key !== 'ArrowDown')) return;
+  e.preventDefault();
+  const key = g.dataset.tdgrip, i = queueLive().findIndex(o => o.q.id === key);
+  reorderQueue(key, i + (e.key === 'ArrowUp' ? -1 : 1));
+  const again = el.queue.querySelector(`[data-tdgrip="${CSS.escape(key)}"]`);
   if (again) again.focus();
 });
 function setPriority(id, v) {
@@ -1945,7 +2093,7 @@ function renderInspector() {
     + pathInfo(p, n)
     + '<div class="add-row edit-only"><span class="lbl">Add after this</span><button class="btn" data-act="follow" title="A task that needs this first (N)">+ Task</button><button class="btn" data-act="routes" title="Two competing directions that branch off from here (R)">+ Competing routes</button></div>'
     + '<div class="add-row edit-only"><span class="lbl">Add beside this</span><button class="btn" data-act="parallel" title="Same prerequisites, pursued alongside (P)">+ Parallel</button><button class="btn" data-act="alt" title="Same prerequisites, competing with this one">+ Alternative</button></div>'
-    + '<div class="i-acts2 edit-only"><span class="lbl">Order</span><button class="btn sm" data-act="up" aria-label="Move up among siblings">&uarr;</button><button class="btn sm" data-act="down" aria-label="Move down among siblings">&darr;</button><span class="grow"></span><button class="btn danger" data-act="del">Delete</button></div>'
+    + `<div class="i-acts2 edit-only"><span class="lbl">Order</span><button class="btn sm" data-act="up" aria-label="Move up among siblings">&uarr;</button><button class="btn sm" data-act="down" aria-label="Move down among siblings">&darr;</button><button class="btn sm" data-act="queue" title="Line it up across all your trees (Q)">${inQueue(state.pid, 'n:' + n.id) ? '&#10003; In Up Next' : '+ Up Next'}</button><span class="grow"></span><button class="btn danger" data-act="del">Delete</button></div>`
     + `<p class="i-meta">Added ${fmtDate(n.created)} · edited ${fmtDate(n.updated)}</p>`;
 }
 
@@ -1984,6 +2132,7 @@ function renderInnerInspector() {
     + `<div class="field"><label class="lbl" for="if-note">Notes</label><textarea id="if-note" data-if="note" rows="3" placeholder="Anything worth remembering about this task"${ro}>${esc(x.note)}</textarea></div>`
     + `<div class="field"><label class="lbl" for="if-parent">Part of</label><select id="if-parent" data-iparent="1"${ro}><option value=""${x.parent ? '' : ' selected'}>The card itself: “${esc(trunc(n.title, 40))}”</option>${parents.map(y => `<option value="${esc(y.id)}"${x.parent === y.id ? ' selected' : ''}>${esc(trunc(y.text || 'Untitled task', 50))}</option>`).join('')}</select></div>`
     + '<div class="add-row edit-only"><span class="lbl">Add</span><button class="btn" data-ia="child" title="A part of this task (N)">+ Subtask</button><button class="btn" data-ia="sibling" title="Another task at this level (P)">+ Sibling</button></div>'
+    + `<div class="add-row edit-only"><button class="btn" data-ia="queue" title="Line it up across all your trees (Q)">${inQueue(state.pid, 's:' + n.id + ':' + x.id) ? '&#10003; In Up Next' : '+ Up Next'}</button></div>`
     + '<div class="i-acts2 edit-only"><button class="btn" data-ia="promote" title="Move it, with its subtasks, out to its own card after this one in the tech tree">&#8599; Move to the tech tree</button><span class="grow"></span><button class="btn danger" data-ia="del">Delete</button></div>';
 }
 
@@ -2619,6 +2768,8 @@ el.todo.addEventListener('click', e => {
   if (e.target.closest('#tdToggle')) { prefs.todoOpen = !todoOpen(); savePrefs(); renderTodo(cur()); return; }
   const tick = e.target.closest('[data-tdtick]');
   if (tick) { todoTick(tick.dataset.tdtick); return; }
+  const q = e.target.closest('[data-tdq]');
+  if (q) { toggleQueue(state.pid, q.dataset.tdq); return; }
   const go = e.target.closest('[data-tdgo]');
   if (go) todoGo(go.dataset.tdgo);
 });
@@ -2646,6 +2797,7 @@ el.insp.addEventListener('click', e => {
     case 'follow': addIdea('follow', 'task'); break;
     case 'routes': addRoutes(); break;
     case 'fold': foldNextLayer(id); break;
+    case 'queue': toggleQueue(state.pid, 'n:' + id); break;
     case 'open-inner': if (state.inner) selectInner(b.dataset.sid || null, { center: true }); else openInner(id, { selectSub: b.dataset.sid || null }); break;
     case 'parallel': addIdea('parallel'); break;
     case 'alt': addIdea('alt'); break;
@@ -2727,6 +2879,7 @@ function innerInspClick(b) {
     case 'close': selectInner(null); break;
     case 'goto': selectInner(b.dataset.sid, { center: true }); break;
     case 'rmblk': setBlocker(sid, b.dataset.sid, false); break;
+    case 'queue': toggleQueue(state.pid, 's:' + state.inner.id + ':' + sid); break;
     case 'child': iAdd(sid); break;
     case 'sibling': if (x) iAdd(x.parent); break;
     case 'promote': iPromote(sid); break;
@@ -2988,6 +3141,8 @@ document.addEventListener('keydown', e => {
   if (state.inner) {
     const n = innerTech(), x = n && state.isel && state.isel !== '__root' ? findSub(n, state.isel) : null;
     if (k === 'f') { e.preventDefault(); fit(); }
+    else if (k === 'q' && x) { e.preventDefault(); toggleQueue(state.pid, 's:' + n.id + ':' + x.id); }
+    else if (k === 'q' && state.isel === '__root') { e.preventDefault(); toggleQueue(state.pid, 'n:' + n.id); }
     else if (/^[0-5]$/.test(k) && x) { e.preventDefault(); setSubPriority(n.id, x.id, normPrio(k)); }
     else if (/^[0-5]$/.test(k) && state.isel === '__root') { e.preventDefault(); setPriority(n.id, normPrio(k)); }
     else if (k === 'n') { e.preventDefault(); iAdd(x ? x.id : null); }
@@ -2997,6 +3152,7 @@ document.addEventListener('keydown', e => {
   }
   if (k === 'f') { e.preventDefault(); fit(); }
   else if (/^[0-5]$/.test(k) && state.sel) { e.preventDefault(); setPriority(state.sel, normPrio(k)); }
+  else if (k === 'q' && state.sel) { e.preventDefault(); toggleQueue(state.pid, 'n:' + state.sel); }
   else if (k === 'n') { e.preventDefault(); addIdea(state.sel ? 'follow' : 'root', 'task'); }
   else if (k === 'r') { e.preventDefault(); addRoutes(); }
   else if (k === 'p' && state.sel) { e.preventDefault(); addIdea('parallel'); }
@@ -3020,6 +3176,7 @@ function startLocal() {
     const ex = exampleProject();
     state.projects[ex.id] = ex;
   }
+  state.queue = normQueue(stored && stored.queue);
   state.storageOK = writeLocal();
   ready();
 }
@@ -3060,6 +3217,13 @@ function startDb(db) {
   DB = db;
   state.mode = 'db';
   subscribe();
+  DB.doc('meta/queue').onSnapshot(snap => {   // the cross-tree Up Next list lives in its own document
+    if (queueBusy) return;
+    const items = normQueue(snap.exists ? (snap.data() || {}).items : []), key = stable(items);
+    if (key === queueLast || key === stable(state.queue)) return;
+    state.queue = items;
+    if (state.loaded) renderQueue();
+  }, () => {});
   window.claude.use('user')
     .then(u => (u ? u.can('data.write') : null))
     .then(v => { if (v === false) setReadOnly(true); })
