@@ -721,7 +721,17 @@ function normNode(id, r, i) {
     updated: typeof r.updated === 'string' ? r.updated : t,
   };
 }
-// Task-tree items: { id, text, status, parent (another item's id, or null for the top level), seq, note, autoDone }.
+// Task-tree items: { id, text, status, parent (another item's id, or null for the top level), seq, note,
+// autoDone, priority, prank, blockers }. New items always come from makeSub, so every field is there.
+const SUB_DEFAULTS = () => ({ text: '', status: 'todo', parent: null, seq: 0, note: '', autoDone: false, priority: null, prank: null, blockers: [] });
+const makeSub = o => Object.assign({ id: uid('s') }, SUB_DEFAULTS(), o);
+// Backfill any field an item is missing (say, one added in a later version) before the tree is drawn.
+function fillSubDefaults(p) {
+  for (const n of Object.values(p.nodes)) for (const x of n.subtasks || []) {
+    const d = SUB_DEFAULTS();
+    for (const k in d) if (x[k] === undefined || (k === 'blockers' && !Array.isArray(x[k]))) x[k] = d[k];
+  }
+}
 function normSubtasks(raw) {
   const list = (Array.isArray(raw) ? raw : []).filter(c => c && typeof c === 'object').map((c, i) => {
     const status = STATUSES.includes(c.status) ? c.status : c.done === true ? 'done' : 'todo';
@@ -1097,6 +1107,7 @@ function mutate(fn, { co = null, delay = 0, insp = false } = {}) {
   }
   lastCo = co;
   fn(p);
+  fillSubDefaults(p);
   p.updated = nowISO();
   scheduleSave(p.id, delay);
   render();
@@ -1281,7 +1292,7 @@ function iToggle(sid) {
 function addSub(techId, pid, text, { open = false } = {}) {
   let newId = null;
   subEdit(techId, t => {
-    const x = { id: uid('s'), text, status: 'todo', parent: pid, seq: Math.max(-1, ...t.subtasks.map(y => y.seq)) + 1, note: '', autoDone: false };
+    const x = makeSub({ text, parent: pid, seq: Math.max(-1, ...t.subtasks.map(y => y.seq)) + 1 });
     t.subtasks.push(x);
     newId = x.id;
     return settleUp(t, pid);
@@ -1358,7 +1369,7 @@ function foldNextLayer(id) {
   subEdit(id, t => {
     let seq = Math.max(-1, ...t.subtasks.map(y => y.seq)) + 1;
     for (const m of kids) {
-      const x = { id: uid('s'), text: m.title, status: m.status, parent: null, seq: seq++, note: [m.notes, m.findings].map(v => v.trim()).filter(Boolean).join(' · '), autoDone: m.autoDone };
+      const x = makeSub({ text: m.title, status: m.status, seq: seq++, note: [m.notes, m.findings].map(v => v.trim()).filter(Boolean).join(' · '), autoDone: m.autoDone, priority: m.priority, prank: m.prank });
       t.subtasks.push(x, ...m.subtasks.map(y => ({ ...y, parent: y.parent === null ? x.id : y.parent, seq: seq++ })));
       delete cur().nodes[m.id];
     }
